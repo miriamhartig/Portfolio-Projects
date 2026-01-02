@@ -1,0 +1,251 @@
+# TITLE: Time-Limited Subsidies (TLS) Analysis
+# AUTHOR: Miriam Hartig
+# DATE: 2025-03-26
+# DESCRIPTION: Clean, wrangle and analyze partner data to determine lease-up rates and possible causes
+
+
+# SET UP ------------------------------------------------------------------
+library(tidyverse)
+library(dplyr)
+library(ggplot2)
+library(glm2)
+
+# DATA INPUTS -------------------------------------------------------------
+
+enrol_file <- "C:/[file location]/tls_enrollment_table.csv"
+serv_file <- "C:/[file location]/tls_services_table.csv"
+
+enrol_df <- read_csv(enrol_file, col_types = cols(.default = "c"))
+serv_df <- read_csv(serv_file, col_types = cols(.default = "c"))
+
+#Quick check
+glimpse(enrol_df)
+glimpse(serv_df)
+
+# EXPLORE ENROLLMENT DATA -------------------------------------------------
+
+dplyr::n_distinct(enrol_df$clientID)
+#4567 unique clients
+enrol_df%>%count(entry_point)
+enrol_df%>%count(spa)
+enrol_df%>%count(has_stateID)
+enrol_df%>%count(gender)
+enrol_df%>% summarize(max(age), min(age), median(age), mean(age))
+enrol_df%>% mutate(age = as.integer(age))%>%
+       ggplot(aes(x=age))+geom_histogram()
+enrol_df%>%count(race)
+enrol_df%>%count(has_disability)
+enrol_df%>%count(has_smi)
+enrol_df%>%count(has_sud)
+enrol_df%>% mutate(date_enrolled = as.Date(date_enrolled))%>%
+  ggplot(aes(x=date_enrolled))+geom_histogram()
+
+# EXPLORE SERVICE DATA ----------------------------------------------------
+
+dplyr::n_distinct(serv_df$serviceID)
+#10665 unique service instances
+dplyr::n_distinct(serv_df$clientID)
+#all 4567 clients in dataset
+serv_df%>% count(service_type)
+
+# COMBINE DATA SETS -------------------------------------------------------
+
+#Replace letter "O" in clientID with zero
+
+serv_df2 <- serv_df%>%
+  mutate(clientID = str_replace_all(clientID, "O","0"))
+all_df <- left_join(serv_df2,enrol_df)
+
+#Check for unmatched rows:
+all_df%>% filter (is.na(entry_point))%>%print()
+
+
+# -------------------------------------------------------------------------
+
+#Create variable for clients who leased-up or not
+
+lease_status_df <- all_df%>%
+  mutate(lease_status = case_when(service_type == 'Lease Up'~ 'Yes',
+                                  TRUE~"No"))%>%
+  filter(lease_status == "Yes")%>%
+  select(clientID, lease_status)
+#2853 clients have leased up
+
+#Check for dups:
+dplyr::n_distinct(lease_status_df$clientID)
+
+#Merge lease variable back to enrollment table
+
+enrol_lease_df <- left_join(enrol_df, lease_status_df)%>%
+  mutate(lease_status = case_when(is.na(lease_status)~ "No",
+                                  TRUE ~ lease_status))
+
+count(enrol_lease_df, lease_status)
+
+#Created bins for age data
+enrol_lease_df <- enrol_lease_df%>%
+  mutate(age_group = case_when( age<40~ '20-39',
+                              age >39  & age <50~'40-49',
+                              age> 49 & age < 60~ '50-59',
+                              age > 59~ '60-80'))
+count(enrol_lease_df, age_group)
+
+#create bins for enrollment date
+
+enrol_lease_df <- enrol_lease_df%>%
+  mutate(year = year(date_enrolled),
+         quarter = quarter(date_enrolled),
+         quarter_enrolled = str_c(year,"-",quarter))
+
+# CROSS TABS FOR ENROLLMENT DATA ------------------------------------------
+
+#PERCENT OF CLIENTS WHO LEASED UP
+percent <- enrol_lease_df%>%
+  group_by(lease_status)%>%
+  summarise(count = n())%>%
+  pivot_wider(names_from = lease_status, values_from = count)%>%
+  mutate(Total = Yes+No,
+         Pct_Yes = Yes/Total,
+         Pct_No = No/Total)%>%
+  select(Yes, Pct_Yes, No, Pct_No, Total )
+
+print(percent)
+# Yes   Pct_Yes  No  Pct_No Total
+# 2853   0.625  1714  0.375  4567
+
+#Run the following crosstabs for each variable
+
+crosstabs <- enrol_lease_df%>%
+  group_by(age_group, lease_status)%>%
+  summarise(count = n())%>%
+  pivot_wider(names_from = lease_status, values_from = count)%>%
+  mutate(Total = Yes+No,
+         Pct_Yes = Yes/Total,
+         Pct_No = No/Total)%>%
+  select(Yes, Pct_Yes, No, Pct_No, Total )
+
+  print(crosstabs)
+  write.csv(crosstabs,"C:/[file location]/age_group.csv")
+  
+
+# MAKE SERVICES INTO VARIBLES ---------------------------------------------
+
+service_long <- serv_df2%>%
+    select(clientID, service_type)%>%
+    mutate(yes_no = "Yes")%>%
+    distinct()%>%
+    pivot_wider(names_from = service_type, values_from = yes_no)%>%
+    rename(tls_orientation = `TLS Orientation`,
+                  housing_navigator = `Housing Navigator Assigned`,
+                  housing_seminar = `Housing Seminar`,
+                  lease_up = `Lease Up` )%>%
+    mutate(housing_navigator = case_when(is.na(housing_navigator)~'No', TRUE ~ housing_navigator),
+           housing_seminar = case_when(is.na(housing_seminar)~'No', TRUE ~ housing_seminar),
+           lease_up = case_when(is.na(lease_up)~ 'No', TRUE~lease_up))%>%
+    select(clientID, tls_orientation, housing_navigator, housing_seminar, lease_up)
+  
+  count(service_long, tls_orientation)
+  count(service_long, housing_navigator)
+  count(service_long, housing_seminar)
+  count(service_long, lease_up)
+  
+  
+
+# CROSSTABS FOR SERVICES --------------------------------------------------
+
+  
+  crosstabs <- service_long%>%
+    group_by(housing_seminar, lease_up)%>%
+    summarise(count = n())%>%
+    pivot_wider(names_from = lease_up, values_from = count)%>%
+    mutate(Total = Yes+No,
+           Pct_Yes = Yes/Total)%>%
+    select(Yes, Pct_Yes, Total )
+  
+  print(crosstabs)
+  write.csv(crosstabs,"C:/[file location]/sem.csv" )
+  
+  
+
+# LOGISTIC REGRESSION -----------------------------------------------------
+
+#recode enrollment for regression
+  
+  enrol_lease_df <- enrol_lease_df%>%
+    mutate(lease_statusr = case_when(lease_status == 'Yes'~1, TRUE ~ 0),
+           race = factor(race))
+  
+  enrol_lease_df$race <- relevel(enrol_lease_df$race, ref = "White")
+  levels(enrol_lease_df$race)
+  
+  count(enrol_lease_df, lease_statusr)
+  
+  
+logistic_model <- glm(data = enrol_lease_df, lease_statusr~ entry_point + spa+ has_stateID+gender+race+
+                        has_disability+has_smi+has_sud+age_group, family = binomial)
+
+summary(logistic_model)
+# 
+# Coefficients:
+#   Estimate Std. Error z value Pr(>|z|)    
+# (Intercept)                 0.89136    0.27398   3.253  0.00114 ** 
+#   entry_pointStreet Outreach -0.18349    0.06720  -2.731  0.00632 ** 
+#   spa2                       -0.09840    0.16574  -0.594  0.55269    
+# spa3                       -0.83201    0.16822  -4.946 7.58e-07 ***
+#   spa4                       -0.60509    0.14703  -4.115 3.86e-05 ***
+#   spa5                       -0.22702    0.18439  -1.231  0.21826    
+# spa6                       -0.90091    0.16020  -5.624 1.87e-08 ***
+#   spa7                       -0.03847    0.22374  -0.172  0.86347    
+# spa8                       -0.14489    0.18731  -0.774  0.43920    
+# has_stateIDYes              1.18214    0.07794  15.167  < 2e-16 ***
+#   genderMale                 -0.14803    0.07269  -2.036  0.04171 *  
+#   raceBlack                   0.18671    0.23447   0.796  0.42585    
+# raceHispanic                0.33833    0.23833   1.420  0.15573    
+# raceMixed Race              0.47682    0.30128   1.583  0.11351    
+# raceNative American         0.41575    0.42692   0.974  0.33014    
+# raceOther                  -0.39769    0.52781  -0.753  0.45117    
+# racePacific Islander        0.09298    0.54298   0.171  0.86403    
+# raceWhite                   0.29668    0.23943   1.239  0.21530    
+# has_disabilityYes          -0.12347    0.06963  -1.773  0.07618 .  
+# has_smiYes                 -0.04653    0.07832  -0.594  0.55246    
+# has_sudYes                 -1.09577    0.08033 -13.641  < 2e-16 ***
+#   ---
+#   Signif. codes:  0 ‘***’ 0.001 ‘**’ 0.01 ‘*’ 0.05 ‘.’ 0.1 ‘ ’ 1
+# 
+# (Dispersion parameter for binomial family taken to be 1)
+# 
+# Null deviance: 5817.7  on 4399  degrees of freedom
+# Residual deviance: 5245.2  on 4379  degrees of freedom
+# (167 observations deleted due to missingness)
+# AIC: 5287.2
+# 
+# Number of Fisher Scoring iterations: 4
+
+# -------------------------------------------------------------------------
+
+#recode services for regression
+
+ service_long <- service_long%>%
+   mutate(lease_upr = case_when(lease_up == 'Yes'~1, TRUE ~ 0))
+ 
+ 
+ logistic_model <- glm(data = service_long, lease_upr~ housing_navigator+housing_seminar, family = binomial)
+ 
+ summary(logistic_model)
+ 
+ 
+ # Coefficients:
+ #   Estimate Std. Error z value Pr(>|z|)    
+ # (Intercept)          -0.04259    0.04531  -0.940    0.347    
+ # housing_navigatorYes  1.09110    0.06350  17.183   <2e-16 ***
+ #   housing_seminarYes    0.07544    0.08249   0.915    0.360    
+ # ---
+ #   Signif. codes:  0 ‘***’ 0.001 ‘**’ 0.01 ‘*’ 0.05 ‘.’ 0.1 ‘ ’ 1
+ # 
+ # (Dispersion parameter for binomial family taken to be 1)
+ # 
+ # Null deviance: 6044.1  on 4566  degrees of freedom
+ # Residual deviance: 5735.3  on 4564  degrees of freedom
+ # AIC: 5741.3
+ # 
+ # Number of Fisher Scoring iterations: 4
